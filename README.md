@@ -1,16 +1,13 @@
 # Deep Agents on Render (TypeScript)
 
-A production-ready scaffold for deploying [LangChain Deep Agents](https://docs.langchain.com/oss/javascript/deepagents/overview) on [Render](https://render.com), with the three things you need to run agents for real:
+A production scaffold for running [LangChain Deep Agents](https://docs.langchain.com/oss/javascript/deepagents/overview) on [Render](https://render.com). Deep Agents gives you the agent harness — planning, subagents, a `task` tool, human-in-the-loop. This repo adds the two pieces you need to run it for real, both backed by Render:
 
-- **Durable state** — Postgres-backed LangGraph checkpointing, so agent state survives restarts and works across replicas.
-- **Distributed execution** — each subagent runs as its own [Render Workflow](https://render.com/docs/workflows) task, with isolated compute, retries, and timeouts.
-- **Human-in-the-loop** — sensitive actions pause the run for approval, with the interrupted state held in Postgres so you can resume later (even after a deploy).
+- **Durable state on Render Postgres** — every step of a run is checkpointed with LangGraph's `PostgresSaver`. Runs survive restarts, work across replicas, and can pause for human approval and resume later.
+- **Distributed execution on Render Workflows** — when the agent spawns a subagent via the built-in `task` tool, it runs as its own [Render Workflow](https://render.com/docs/workflows) task: isolated compute, retries, and timeouts, instead of running in-process.
 
-The example domain — a research orchestrator that delegates to a `researcher` and an `editor` subagent — exists only to prove the scaffold works. **You are meant to replace it with your own agents.** See [Add your own agent](#add-your-own-agent).
+The example agent is a small research-report generator (an orchestrator that delegates to a `researcher` and an `editor` subagent), but the point is the wiring — swap in your own agents in `src/agents/`.
 
----
-
-## Architecture
+## How it works
 
 ```
                  ┌──────────────────────────────────────────────┐
@@ -37,9 +34,11 @@ Two Render services participate:
 | **Web service** | `src/server.ts` | Runs the orchestrator, owns the durable checkpoint/interrupt state, exposes the HTTP API. |
 | **Workflow service** | `src/workflow.ts` | Registers one Render task per subagent. Each subagent runs on its own instance with retries + timeout. |
 
-The orchestrator's built-in `task` tool (how Deep Agents delegate to subagents) is intercepted by [`WorkflowDispatchMiddleware`](src/workflows/dispatch-middleware.ts). In production it dispatches the subagent to its Render Workflow task; locally it runs the subagent in-process so you get a fast dev loop.
+### The two integrations
 
----
+**Render Workflows as the subagent backend.** The orchestrator's built-in `task` tool (how Deep Agents delegate to subagents) is intercepted by [`WorkflowDispatchMiddleware`](src/workflows/dispatch-middleware.ts). In production it dispatches the subagent to its Render Workflow task; locally (`RENDER_USE_LOCAL_DEV=true`) it runs the subagent in-process so you get a fast dev loop with zero infrastructure.
+
+**Render Postgres as the checkpointer.** [`src/checkpointer.ts`](src/checkpointer.ts) builds a `PostgresSaver` over an explicit `pg.Pool` sized to your Postgres plan. The orchestrator runs in the web service (not as a Workflow) so it can pause on an `interruptOn` tool, persist its state to Postgres, and resume on a later request — even after a restart or deploy. If `DATABASE_URL` is unset it falls back to an in-memory saver so a fresh clone still runs (state is not durable until you set it).
 
 ## Project layout
 
@@ -61,8 +60,6 @@ src/
     render-client.ts            Render SDK wrapper: start a task run and await its result
 ```
 
----
-
 ## Run locally
 
 Requires Node `>=22.12`.
@@ -75,7 +72,7 @@ cp .env.example .env
 # edit .env: set ANTHROPIC_API_KEY (or OPENAI_API_KEY + MODEL=openai:gpt-5)
 ```
 
-Then start the web service. With `RENDER_USE_LOCAL_DEV=true` (the default in `.env.example`), subagents run **in-process** — no Render account needed:
+With `RENDER_USE_LOCAL_DEV=true` (the default in `.env.example`), subagents run **in-process** — no Render account needed:
 
 ```sh
 npm run dev          # http://localhost:3000
@@ -97,7 +94,7 @@ curl -s -X POST http://localhost:3000/resume/<threadId> \
   -d '{"decisions":[{"type":"approve"}]}'
 ```
 
-> **Postgres locally (optional but recommended):** set `DATABASE_URL` in `.env` to any Postgres instance to get durable checkpointing. Without it, the app uses an in-memory saver and state is lost on restart.
+> **Postgres locally (optional but recommended):** set `DATABASE_URL` in `.env` to any Postgres instance to get durable checkpointing. Without it, the app uses an in-memory saver and state is lost on restart. To prove durability: start a run, restart the web service, then `GET /threads/<threadId>/state` — the pending interrupts are still there, loaded from Postgres — and `/resume` continues from the checkpoint.
 
 ### Full-fidelity local Workflows (optional)
 
@@ -109,11 +106,9 @@ render workflows dev -- npm run dev:workflow
 
 See the [Render Workflows docs](https://render.com/docs/workflows) for CLI setup.
 
----
-
 ## Deploy to Render
 
-Target: **clone → deployed in under 30 minutes.**
+The web service and the Workflows service deploy through two complementary mechanisms.
 
 1. **Push your fork** to GitHub.
 
@@ -140,11 +135,9 @@ Target: **clone → deployed in under 30 minutes.**
 
 5. **Verify.** `POST /run/research` on your web service URL and watch each subagent appear as a separate task run in the Workflow service's dashboard.
 
----
-
 ## Add your own agent
 
-This is the point of the repo. The example is disposable.
+Replace the example agents without touching the infrastructure:
 
 1. **Define your subagents** in [`src/agents/subagents.ts`](src/agents/subagents.ts). Each entry is a `{ name, description, systemPrompt, tools? }`. The `name` becomes both the `subagent_type` the orchestrator delegates to *and* the Render Workflow task name — no infra changes needed.
 
@@ -156,8 +149,6 @@ This is the point of the repo. The example is disposable.
 
 You should not need to touch `checkpointer.ts`, `dispatch-middleware.ts`, `render-client.ts`, or `server.ts`.
 
----
-
 ## HTTP API
 
 | Method & path | Description |
@@ -167,15 +158,6 @@ You should not need to touch `checkpointer.ts`, `dispatch-middleware.ts`, `rende
 | `GET /threads/:threadId/state` | Inspect the persisted state for a thread (proves durability). |
 | `GET /healthz` | Liveness check. |
 | `GET /` | Service info + available agents. |
-
-### Proving durability (R3)
-
-1. `POST /run/research` → returns `status: "interrupted"` with a `threadId`.
-2. Restart the web service (or redeploy).
-3. `GET /threads/<threadId>/state` → still shows `pendingInterrupts` (loaded from Postgres).
-4. `POST /resume/<threadId>` → the run continues from the checkpoint.
-
----
 
 ## Environment variables
 
@@ -192,22 +174,6 @@ See [`.env.example`](.env.example) for the full, documented list. Summary:
 | `RENDER_WORKFLOW_SLUG` | prod | Slug of the Workflow service hosting the subagent tasks. |
 | `PORT` | no | Web service port (default `3000`). |
 | `NODE_ENV` | no | `production` switches the default dispatch mode to Render Workflows. |
-
----
-
-## How the requirements map to the code
-
-| # | Requirement | Where |
-|---|---|---|
-| R1 | Postgres checkpointing from `DATABASE_URL` | `src/checkpointer.ts` |
-| R2 | Subagent dispatch via Render Workflows | `src/workflows/dispatch-middleware.ts`, `src/workflows/render-client.ts`, `src/workflow.ts` |
-| R3 | Human-in-the-loop, interrupted state in Postgres | `interruptOn` in `src/agents/orchestrator.ts`; `/resume` in `src/server.ts` |
-| R4 | Connection pooling sized to the plan | `DATABASE_POOL_MAX` → `pg.Pool` in `src/checkpointer.ts` |
-| R5 | `render.yaml` provisions web + Postgres | `render.yaml` |
-| R6 | 1 orchestrator + 2 subagents | `src/agents/orchestrator.ts`, `src/agents/subagents.ts` |
-| R7 | Fork-and-customize | edit `src/agents/*`; infra untouched |
-| R8 | Documented env vars | `.env.example` |
-| R9 | README with local/deploy/customize | this file |
 
 ## License
 
