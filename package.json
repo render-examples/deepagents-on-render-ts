@@ -1,0 +1,37 @@
+{
+  "name": "deepagents-on-render-ts",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Deploy LangChain Deep Agents on Render: Postgres-backed checkpointing, subagent dispatch via Render Workflows, and human-in-the-loop.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "RENDER_USE_LOCAL_DEV=true node --env-file-if-exists=.env --import tsx src/server.ts",
+    "dev:workflow": "node --env-file-if-exists=.env --import tsx src/workflow.ts",
+    "start": "node --import tsx src/server.ts",
+    "start:workflow": "node --import tsx src/workflow.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.0.6",
+    "@langchain/anthropic": "^1.5.0",
+    "@langchain/langgraph": "^1.4.4",
+    "@langchain/langgraph-checkpoint-postgres": "^1.0.3",
+    "@langchain/openai": "^1.5.1",
+    "@renderinc/sdk": "^0.6.0",
+    "deepagents": "^1.10.5",
+    "hono": "^4.12.26",
+    "langchain": "^1.5.0",
+    "pg": "^8.22.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.20.5",
+    "typescript": "^5.6.3"
+  }
+}

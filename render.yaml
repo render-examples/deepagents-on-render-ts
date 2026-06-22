@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+#
+# Deep Agents on Render — Blueprint (R5).
+#
+# This provisions the web service (the orchestrator gateway) + a managed
+# Postgres database (the LangGraph checkpointer store).
+#
+# The Render *Workflow* service that hosts the subagent tasks is created
+# separately in the Render Dashboard (Workflows are not yet provisionable from
+# render.yaml). See the README "Deploy" section. Once created, set its slug as
+# RENDER_WORKFLOW_SLUG on the web service below.
+
+projects:
+  - name: deepagents-on-render
+    environments:
+      - name: production
+        databases:
+          - name: deepagents-db
+            plan: basic-256mb
+            region: oregon
+            postgresMajorVersion: "18"
+
+        services:
+          - type: web
+            name: deepagents-web
+            runtime: node
+            region: oregon
+            plan: starter
+            buildCommand: npm ci
+            startCommand: npm run start
+            healthCheckPath: /healthz
+            envVars:
+              # Durable checkpointer store (auto-wired from the database above).
+              - key: DATABASE_URL
+                fromDatabase:
+                  name: deepagents-db
+                  property: connectionString
+
+              # Size the pg pool to your Postgres plan's connection limit (R4).
+              # Keep (replicas x DATABASE_POOL_MAX) below the plan's max connections.
+              - key: DATABASE_POOL_MAX
+                value: "8"
+
+              # Model + provider key. Set MODEL to switch providers/models.
+              - key: MODEL
+                value: anthropic:claude-sonnet-4-5
+              - key: ANTHROPIC_API_KEY
+                sync: false
+              - key: OPENAI_API_KEY
+                sync: false
+
+              # Render Workflows dispatch (production). RENDER_API_KEY authorizes
+              # task runs; RENDER_WORKFLOW_SLUG points at the Workflow service you
+              # create in the Dashboard.
+              - key: RENDER_API_KEY
+                sync: false
+              - key: RENDER_WORKFLOW_SLUG
+                sync: false
+
+              - key: NODE_ENV
+                value: production
